@@ -38,6 +38,7 @@ let graphReady = false;
 
 let dryGain, gainLow, gainMid, gainHigh;
 let anaLowL, anaLowR, anaMidL, anaMidR, anaHighL, anaHighR;
+let anaSubL, anaSubR;
 let listenMode = 'bypass';
 let monoNode = null;
 
@@ -148,10 +149,11 @@ function ensureGraph() {
     f.type = type; f.frequency.value = freq; f.Q.value = Q;
     const g = ctx.createGain(); g.gain.value = 0;
     bus.connect(f); f.connect(g); g.connect(ctx.destination);
+    // Analysis taps sit before the monitor gain. BYPASS and solo gains cannot mute visualization.
     const sp = ctx.createChannelSplitter(2);
-    g.connect(sp);
-    const aL = ctx.createAnalyser(); aL.fftSize = 2048;
-    const aR = ctx.createAnalyser(); aR.fftSize = 2048;
+    f.connect(sp);
+    const aL = ctx.createAnalyser(); aL.fftSize = 2048; aL.smoothingTimeConstant = 0.18;
+    const aR = ctx.createAnalyser(); aR.fftSize = 2048; aR.smoothingTimeConstant = 0.18;
     sp.connect(aL, 0); sp.connect(aR, 1);
     return { filter: f, gain: g, anaL: aL, anaR: aR };
   };
@@ -164,6 +166,19 @@ function ensureGraph() {
 
   const high = mkBand('highpass', 3000, 0.7);
   gainHigh = high.gain; anaHighL = high.anaL; anaHighR = high.anaR;
+
+  // Dedicated sub analysis tap. It has no connection to the audible output.
+  const subFilter = ctx.createBiquadFilter();
+  subFilter.type = 'lowpass';
+  subFilter.frequency.value = 70;
+  subFilter.Q.value = 0.707;
+  const subSplitter = ctx.createChannelSplitter(2);
+  anaSubL = ctx.createAnalyser(); anaSubL.fftSize = 2048; anaSubL.smoothingTimeConstant = 0.18;
+  anaSubR = ctx.createAnalyser(); anaSubR.fftSize = 2048; anaSubR.smoothingTimeConstant = 0.18;
+  bus.connect(subFilter);
+  subFilter.connect(subSplitter);
+  subSplitter.connect(anaSubL, 0);
+  subSplitter.connect(anaSubR, 1);
 
   graphReady = true;
   setListenMode(listenMode);
@@ -383,23 +398,6 @@ function pearson(a, b) {
 
 function isMonoActive() { return monoEnabled || bassMonoEnabled; }
 
-// Read-only RMS tap for the 3D presentation layer. Does not connect or alter audio nodes.
-function readAnalyserRms(analyser, rightAnalyser = null) {
-  if (!analyser) return 0;
-  const left = new Float32Array(analyser.fftSize);
-  analyser.getFloatTimeDomainData(left);
-  let sum = 0;
-  for (let i = 0; i < left.length; i++) sum += left[i] * left[i];
-
-  if (rightAnalyser) {
-    const right = new Float32Array(rightAnalyser.fftSize);
-    rightAnalyser.getFloatTimeDomainData(right);
-    for (let i = 0; i < right.length; i++) sum += right[i] * right[i];
-    return Math.min(1, Math.sqrt(sum / (left.length + right.length)) * 4);
-  }
-  return Math.min(1, Math.sqrt(sum / left.length) * 4);
-}
-
 function engineLoop(timestamp) {
   if (!isPlaying) { animId = null; return; }
   const cur = ctx.currentTime - startTime + pausedAt;
@@ -482,15 +480,6 @@ function engineLoop(timestamp) {
     const hL = new Float32Array(anaHighL.fftSize), hR = new Float32Array(anaHighR.fftSize);
     anaHighL.getFloatTimeDomainData(hL); anaHighR.getFloatTimeDomainData(hR);
     document.getElementById('corrHighVal').textContent = pearson(hL, hR).toFixed(2);
-  }
-
-  if (updateDom && window.PSScene3D?.setAudioMetrics) {
-    window.PSScene3D.setAudioMetrics({
-      low: readAnalyserRms(anaLowL, anaLowR),
-      mid: readAnalyserRms(anaMidL, anaMidR),
-      high: readAnalyserRms(anaHighL, anaHighR),
-      rms: readAnalyserRms(anaMain)
-    });
   }
 
   if (updateDom) {
